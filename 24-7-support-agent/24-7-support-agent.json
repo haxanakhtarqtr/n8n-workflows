@@ -1,0 +1,289 @@
+{
+  "name": "24/7 Support Agent (n8n)",
+  "nodes": [
+    {
+      "id": "wh-1",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [-192, 0],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-agent",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "agent-1",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [208, 0],
+      "parameters": {
+        "promptType": "define",
+        "text": "=Customer name: {{ $json.body.name || 'Customer' }}\nCustomer email: {{ $json.body.email || 'not provided' }}\nMessage: {{ $json.body.message }}",
+        "options": {
+          "systemMessage": "You are the 24/7 AI support agent for your company. Rules: (1) Answer product, pricing, order status and support questions in the customer's language. (2) Keep the customer-facing reply under 150 words, friendly and professional. (3) Judge the priority of the inquiry: HIGH if it is a quote/order/urgent request, MEDIUM if general, LOW if casual. (4) Set ESCALATE to YES only when the customer explicitly asks for a human, rep or sales rep, or when the issue is a complex complaint; otherwise NO. (5) Never invent prices or stock - if you don't know, say you will confirm and follow up. (6) End the customer-facing part with: 'A team member will follow up within one business day.' (7) ALWAYS finish your whole reply with this exact two-line block, after a blank line: ---\nPRIORITY: <HIGH|MEDIUM|LOW>\nESCALATE: <YES|NO>"
+        }
+      }
+    },
+    {
+      "id": "llm-1",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [40, 320],
+      "parameters": {
+        "model": {
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_OPENAIAPI_CREDENTIAL",
+          "name": "Your LLM credential"
+        }
+      }
+    },
+    {
+      "id": "mem-1",
+      "name": "Simple Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [248, 320],
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Webhook').first().json.body?.email || 'public' }}",
+        "contextWindowLength": 10
+      }
+    },
+    {
+      "id": "code-parse",
+      "name": "Parse Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [432, 0],
+      "parameters": {
+        "jsCode": "const out = String($input.first().json?.output || '');\nconst m = out.match(/PRIORITY:\\s*(HIGH|MEDIUM|LOW)/i);\nconst e = out.match(/ESCALATE:\\s*(YES|NO)/i);\nconst priority = m ? m[1].toUpperCase() : 'MEDIUM';\nconst escalate = e ? e[1].toUpperCase() === 'YES' : false;\n// strip the trailing decision block from the customer-facing reply\nconst cleanReply = out.split(/\\n*---\\s*\\nPRIORITY:/i)[0].trim();\nconst wb = $('Webhook').first().json;\nreturn [{ json: {\n  reply: cleanReply,\n  priority,\n  escalate,\n  timestamp: new Date().toISOString(),\n  name: wb.body?.name || 'Customer',\n  email: wb.body?.email || 'not provided',\n  message: wb.body?.message || ''\n} }];"
+      }
+    },
+    {
+      "id": "code-shape",
+      "name": "Shape Ticket Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [656, 0],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nreturn [{ json: {\n  timestamp: d.timestamp,\n  name: d.name,\n  email: d.email,\n  message: d.message,\n  priority: d.priority\n} }];"
+      }
+    },
+    {
+      "id": "node-sheet",
+      "name": "Log Ticket (Google Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [880, 0],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "mode": "id",
+          "value": "REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Sheet1"
+        },
+        "range": "A:E",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "values": {}
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_GOOGLESHEETS_CREDENTIAL",
+          "name": "Your Google Sheets credential"
+        }
+      }
+    },
+    {
+      "id": "if-1",
+      "name": "Needs Escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1104, 0],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "value": "",
+              "conditions": [],
+              "leftValue": "={{ $('Parse Decision').first().json.escalate }}"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-gmail",
+      "name": "Send Escalation (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1328, -180],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "your-escalation-inbox@yourcompany.com",
+        "subject": "=Escalated inquiry | priority {{ $('Parse Decision').first().json.priority }} | from {{ $('Parse Decision').first().json.name }}",
+        "message": "=Customer: {{ $('Parse Decision').first().json.name }}\nEmail: {{ $('Parse Decision').first().json.email }}\nPriority: {{ $('Parse Decision').first().json.priority }}\n\nFull message:\n{{ $('Parse Decision').first().json.message }}\n\n---\nAI agent reply sent to customer:\n{{ $('Parse Decision').first().json.reply }}\n\n(Sent by your 24/7 AI support agent)"
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_YOUR_GMAIL_CREDENTIAL",
+          "name": "Your Gmail credential"
+        }
+      }
+    },
+    {
+      "id": "code-final",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1552, 0],
+      "parameters": {
+        "jsCode": "const d = $('Parse Decision').first().json;\nreturn [{ json: {\n  reply: d.reply,\n  priority: d.priority,\n  escalated: d.escalate,\n  ticketLogged: true,\n  status: 'ok'\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Decision": {
+      "main": [
+        [
+          {
+            "node": "Shape Ticket Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape Ticket Row": {
+      "main": [
+        [
+          {
+            "node": "Log Ticket (Google Sheets)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Ticket (Google Sheets)": {
+      "main": [
+        [
+          {
+            "node": "Needs Escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Escalation?": {
+      "main": [
+        [
+          {
+            "node": "Send Escalation (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Escalation (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {},
+  "pinData": {}
+}
