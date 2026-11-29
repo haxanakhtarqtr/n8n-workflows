@@ -1,0 +1,263 @@
+{
+  "name": "RAG Ingest Feni Catalog",
+  "nodes": [
+    {
+      "id": "ing-wh",
+      "name": "Webhook",
+      "webhookId": "c5961347-1dc3-4cef-90d1-a444851b5020",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -96,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rag-ingest",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "ing-cat",
+      "name": "Feni Catalog (SAMPLE)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// SAMPLE Feni Trading & Contracting catalog (placeholder data for RAG demo — replace with real catalog)\nconst items = [\n  { id: 'FENI-001', product: 'Feni Grey Cement 50kg (Bag)', price: 'QAR 38', stock: 'In stock', notes: 'Min order 10 bags. Delivery in Doha and Al Rayyan.', cat: 'Building Materials' },\n  { id: 'FENI-002', product: 'Feni White Cement 40kg (Bag)', price: 'QAR 65', stock: 'In stock', notes: 'Premium white cement for finishes.', cat: 'Building Materials' },\n  { id: 'FENI-003', product: 'Grade 60 HRB Steel Rebar 12mm (per ton)', price: 'QAR 620', stock: 'In stock', notes: 'Cutting and bending services available.', cat: 'Steel' },\n  { id: 'FENI-004', product: 'Grade 60 HRB Steel Rebar 16mm (per ton)', price: 'QAR 585', stock: 'Limited', notes: 'Cutting and bending services available.', cat: 'Steel' },\n  { id: 'FENI-005', product: 'FeniGyp Gypsum Board 12.5mm (Sheet)', price: 'QAR 18', stock: 'In stock', notes: 'Standard interior drywall.', cat: 'Drywall' },\n  { id: 'FENI-006', product: 'FeniGyp Fire-Rated Board 15mm (Sheet)', price: 'QAR 24', stock: 'In stock', notes: 'Fire-rated drywall.', cat: 'Drywall' },\n  { id: 'FENI-007', product: 'FeniCoat Interior Emulsion Paint 20L', price: 'QAR 145', stock: 'In stock', notes: 'White and off-white. Two coats cover about 50 sqm.', cat: 'Paint' },\n  { id: 'FENI-008', product: 'Copper Electrical Cable 2.5mm2 (Roll)', price: 'QAR 410', stock: 'In stock', notes: 'Single-core flexible cable.', cat: 'Electrical' },\n  { id: 'FENI-009', product: 'Split Air Conditioner 1.5HP', price: 'QAR 2350', stock: 'Limited', notes: 'Installation is an add-on. Five-year compressor warranty.', cat: 'HVAC' },\n  { id: 'FENI-010', product: 'Ceramic Floor Tile 60x60 (Box of 10)', price: 'QAR 95', stock: 'In stock', notes: 'Multiple shades available. View samples in office.', cat: 'Tiles' }\n];\nconst texts = items.map(i => i.product + '. Price ' + i.price + '. ' + i.stock + '. ' + i.notes + ' Category: ' + i.cat + '.');\nreturn [{ json: { items: items, texts: texts } }];",
+        "language": "javaScript"
+      }
+    },
+    {
+      "id": "ing-nim",
+      "name": "NIM Embed Catalog",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        352,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://integrate.api.nvidia.com/v1/embeddings",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_YOUR_NIM_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'nvidia/nemotron-3.5-embed-1b', input: $json.texts, input_type: 'passage' }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ing-merge",
+      "name": "Merge Vectors",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const cat = $('Feni Catalog (SAMPLE)').first().json.items;\nconst res = $input.first().json;\nif (!res || !res.data || !res.data.length) return [{ json: { ok: false, error: 'NIM returned no embeddings' } }];\nconst rows = cat.map((c, i) => ({ json: {\n  id: c.id, product: c.product, price: c.price, stock: c.stock, notes: c.notes, cat: c.cat,\n  embedding: JSON.stringify(res.data[i].embedding)\n} }));\nreturn rows;",
+        "language": "javaScript"
+      }
+    },
+    {
+      "id": "ing-tab",
+      "name": "Ensure RAG_Catalog Tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "onError": "continueRegularRoute",
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "create",
+        "documentId": {
+          "mode": "url",
+          "value": "REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "title": "RAG_Catalog",
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_GOOGLESHEETS_CREDENTIAL",
+          "name": "Your Google Sheets credential"
+        }
+      }
+    },
+    {
+      "id": "ing-append",
+      "name": "Append Catalog Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1024,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "mode": "url",
+          "value": "REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "RAG_Catalog"
+        },
+        "columnsMapping": {
+          "mappingMode": "autoMapInputData"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "values": {}
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_GOOGLESHEETS_CREDENTIAL",
+          "name": "Your Google Sheets credential"
+        }
+      }
+    },
+    {
+      "id": "ing-resp",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1248,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, appendedItems: $input.all().length } }}"
+      }
+    },
+    {
+      "id": "ing-pass",
+      "name": "Pass Through Catalog",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        0
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "return $input.all();"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Feni Catalog (SAMPLE)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feni Catalog (SAMPLE)": {
+      "main": [
+        [
+          {
+            "node": "NIM Embed Catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NIM Embed Catalog": {
+      "main": [
+        [
+          {
+            "node": "Merge Vectors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Vectors": {
+      "main": [
+        [
+          {
+            "node": "Ensure RAG_Catalog Tab",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Pass Through Catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure RAG_Catalog Tab": {
+      "main": [
+        [
+          {
+            "node": "Pass Through Catalog",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Pass Through Catalog": {
+      "main": [
+        [
+          {
+            "node": "Append Catalog Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Catalog Rows": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {},
+  "pinData": {}
+}
